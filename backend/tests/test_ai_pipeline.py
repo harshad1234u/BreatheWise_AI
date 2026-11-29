@@ -352,3 +352,165 @@ def test_deterministic_fallback_respects_poor_and_vulnerable_moderate():
     safety_vuln = safety_engine.evaluate(obs_mod, prof_vuln)
     fb_vuln = generate_deterministic_fallback_plan(obs_mod, prof_vuln, safety_vuln)
     assert fb_vuln["morning"][0]["location_type"] == "indoor"
+
+
+def test_parse_llm_json_response_helper():
+    """CQ-03: Shared LLM JSON parser strips markdown fences and rejects empty/malformed output."""
+    from app.services.ai.base import parse_llm_json_response
+
+    assert parse_llm_json_response('{"morning": []}') == {"morning": []}
+    fenced = '```json\n{"morning": [{"activity": "Walk"}]}\n```'
+    assert parse_llm_json_response(fenced) == {"morning": [{"activity": "Walk"}]}
+
+    for bad in ["", "   ", "```\n```", "not json", "[1, 2, 3]"]:
+        with pytest.raises(Exception):
+            parse_llm_json_response(bad)
+
+
+@pytest.mark.asyncio
+async def test_groq_provider_error_paths_and_fence_stripping():
+    """TS-02: GroqProvider handles missing key, 429, 500, timeout, malformed JSON, empty content, and fences."""
+    import httpx
+    from unittest.mock import MagicMock
+    from app.services.ai.groq_provider import GroqProvider
+
+    obs = get_mock_observation("Moderate")
+    prof = HouseholdProfile(city="Delhi NCR", persona="general")
+    safety = safety_engine.evaluate(obs, prof)
+
+    # Missing API key
+    with patch("app.services.ai.groq_provider.settings") as mock_settings:
+        mock_settings.GROQ_API_KEY = ""
+        mock_settings.GROQ_MODEL_ID = "test-model"
+        p_nokey = GroqProvider(api_key=None)
+        assert await p_nokey.generate_plan_json(obs, prof, safety) is None
+
+    provider = GroqProvider(api_key="test_groq_key", model_id="test-model")
+
+    # HTTP 429 & HTTP 500
+    for status_code in (429, 500):
+        resp = MagicMock()
+        resp.status_code = status_code
+        with patch("app.services.ai.groq_provider.httpx.AsyncClient") as mock_cls:
+            mc = AsyncMock()
+            mc.post.return_value = resp
+            mock_cls.return_value.__aenter__.return_value = mc
+            assert await provider.generate_plan_json(obs, prof, safety) is None
+
+    # Timeout
+    with patch("app.services.ai.groq_provider.httpx.AsyncClient") as mock_cls:
+        mc = AsyncMock()
+        mc.post.side_effect = httpx.TimeoutException("timed out")
+        mock_cls.return_value.__aenter__.return_value = mc
+        assert await provider.generate_plan_json(obs, prof, safety) is None
+
+    # Malformed JSON & empty content
+    for bad_content in ("{not-valid-json", "   ", ""):
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.json.return_value = {"choices": [{"message": {"content": bad_content}}]}
+        with patch("app.services.ai.groq_provider.httpx.AsyncClient") as mock_cls:
+            mc = AsyncMock()
+            mc.post.return_value = resp
+            mock_cls.return_value.__aenter__.return_value = mc
+            assert await provider.generate_plan_json(obs, prof, safety) is None
+
+    # Markdown code-fence stripping succeeds
+    fenced_resp = MagicMock()
+    fenced_resp.status_code = 200
+    fenced_resp.json.return_value = {
+        "choices": [{"message": {"content": '```json\n{"morning": []}\n```'}}]
+    }
+    with patch("app.services.ai.groq_provider.httpx.AsyncClient") as mock_cls:
+        mc = AsyncMock()
+        mc.post.return_value = fenced_resp
+        mock_cls.return_value.__aenter__.return_value = mc
+        assert await provider.generate_plan_json(obs, prof, safety) == {"morning": []}
+
+
+@pytest.mark.asyncio
+async def test_gemini_provider_error_paths_and_fence_stripping():
+    """TS-02: GeminiProvider handles missing key, 429, 500, timeout, malformed JSON, empty candidates/parts, and fences."""
+    import httpx
+    from unittest.mock import MagicMock
+    from app.services.ai.gemini_provider import GeminiProvider
+
+    obs = get_mock_observation("Moderate")
+    prof = HouseholdProfile(city="Delhi NCR", persona="general")
+    safety = safety_engine.evaluate(obs, prof)
+
+    with patch("app.services.ai.gemini_provider.settings") as mock_settings:
+        mock_settings.GEMINI_API_KEY = ""
+        mock_settings.GEMINI_MODEL_ID = "gemini-test"
+        p_nokey = GeminiProvider(api_key=None)
+        assert await p_nokey.generate_plan_json(obs, prof, safety) is None
+
+    provider = GeminiProvider(api_key="test_gemini_key", model_id="gemini-test")
+
+    for status_code in (429, 500):
+        resp = MagicMock()
+        resp.status_code = status_code
+        with patch("app.services.ai.gemini_provider.httpx.AsyncClient") as mock_cls:
+            mc = AsyncMock()
+            mc.post.return_value = resp
+            mock_cls.return_value.__aenter__.return_value = mc
+            assert await provider.generate_plan_json(obs, prof, safety) is None
+
+    with patch("app.services.ai.gemini_provider.httpx.AsyncClient") as mock_cls:
+        mc = AsyncMock()
+        mc.post.side_effect = httpx.TimeoutException("timed out")
+        mock_cls.return_value.__aenter__.return_value = mc
+        assert await provider.generate_plan_json(obs, prof, safety) is None
+
+    for payload in (
+        {"candidates": []},
+        {"candidates": [{"content": {"parts": []}}]},
+        {"candidates": [{"content": {"parts": [{"text": "{bad-json"}]}}]},
+    ):
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.json.return_value = payload
+        with patch("app.services.ai.gemini_provider.httpx.AsyncClient") as mock_cls:
+            mc = AsyncMock()
+            mc.post.return_value = resp
+            mock_cls.return_value.__aenter__.return_value = mc
+            assert await provider.generate_plan_json(obs, prof, safety) is None
+
+    fenced_resp = MagicMock()
+    fenced_resp.status_code = 200
+    fenced_resp.json.return_value = {
+        "candidates": [{"content": {"parts": [{"text": '```json\n{"morning": []}\n```'}]}}]
+    }
+    with patch("app.services.ai.gemini_provider.httpx.AsyncClient") as mock_cls:
+        mc = AsyncMock()
+        mc.post.return_value = fenced_resp
+        mock_cls.return_value.__aenter__.return_value = mc
+        assert await provider.generate_plan_json(obs, prof, safety) == {"morning": []}
+
+
+def test_validator_empty_period_fallback_lists_and_never_open_cooking_note():
+    """TS-03: Validator rejects empty period recs, populates fallback lists, and guards 'never open' guidance."""
+    obs = get_mock_observation("Poor")
+    prof = HouseholdProfile(city="Delhi NCR", persona="general")
+    safety = safety_engine.evaluate(obs, prof)
+
+    # Empty period after filtering non-dict items -> rejected (None)
+    bad_plan = get_mock_valid_ai_json()
+    bad_plan["morning"] = ["not-a-dict"]
+    assert validate_and_guardrail_ai_plan(bad_plan, obs, prof, safety) is None
+
+    # Fallback suggestions & 'never open' cooking note injection
+    edge_plan = get_mock_valid_ai_json()
+    edge_plan["indoor_air_suggestions"] = ["Never open windows at any time today."]
+    edge_plan["sustainable_alternatives"] = []
+    res = validate_and_guardrail_ai_plan(edge_plan, obs, prof, safety)
+    assert res is not None
+    assert "cooking" in res["indoor_air_suggestions"][0].lower()
+    assert len(res["sustainable_alternatives"]) >= 2
+
+    # Empty indoor_air_suggestions -> falls back to SafetyEngine guidance
+    edge_plan2 = get_mock_valid_ai_json()
+    edge_plan2["indoor_air_suggestions"] = []
+    res2 = validate_and_guardrail_ai_plan(edge_plan2, obs, prof, safety)
+    assert res2 is not None
+    assert safety.indoor_ventilation_guidance in res2["indoor_air_suggestions"]

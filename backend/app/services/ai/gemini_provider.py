@@ -1,4 +1,3 @@
-import json
 import logging
 from typing import Any, Dict, Optional
 import httpx
@@ -6,7 +5,7 @@ from app.core.config import settings
 from app.core.http_client import acquire_http_client
 from app.schemas.air_quality import NormalizedAirObservation
 from app.schemas.plan import HouseholdProfile, StructuredSafetyGuidance
-from app.services.ai.base import AIProvider
+from app.services.ai.base import AIProvider, parse_llm_json_response
 from app.services.ai.prompt_builder import build_system_prompt, build_user_prompt
 
 logger = logging.getLogger(__name__)
@@ -90,16 +89,8 @@ class GeminiProvider(AIProvider):
                 if not parts:
                     return None
 
-                text_content = parts[0].get("text", "").strip()
-                if text_content.startswith("```"):
-                    lines = text_content.splitlines()
-                    if lines[0].startswith("```"):
-                        lines = lines[1:]
-                    if lines and lines[-1].startswith("```"):
-                        lines = lines[:-1]
-                    text_content = "\n".join(lines).strip()
-                parsed = json.loads(text_content)
-                return parsed
+                text_content = parts[0].get("text", "")
+                return parse_llm_json_response(text_content)
 
         except httpx.TimeoutException:
             logger.warning(f"Gemini request timed out (> {self.timeout_seconds}s).")

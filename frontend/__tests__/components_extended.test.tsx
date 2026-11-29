@@ -260,7 +260,7 @@ describe('F-13 Extended Component Tests', () => {
     };
 
     const { rerender } = render(<DailyPlanView plan={plan} />);
-    expect(screen.getByText(/Synthesized by Groq Llama 3/i)).toBeInTheDocument();
+    expect(screen.getByText(/Synthesized by Groq AI \(Primary\)/i)).toBeInTheDocument();
     expect(screen.getByText('Metro Commute')).toBeInTheDocument();
     expect(screen.getByText('Wear N95 respirator at interchange stations.')).toBeInTheDocument();
     expect(screen.getByText('Brief Midday Ventilation')).toBeInTheDocument();

@@ -22,7 +22,7 @@ export const DailyPlanView: React.FC<Props> = ({ plan }) => {
       return (
         <div className="flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/30">
           <Sparkles className="w-3.5 h-3.5" />
-          <span>Synthesized by Groq Llama 3 (Primary AI)</span>
+          <span>Synthesized by Groq AI (Primary)</span>
         </div>
       );
     } else if (ai_provider_used === 'gemini') {

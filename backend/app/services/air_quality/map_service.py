@@ -10,6 +10,7 @@ from app.core.config import settings
 from app.core.http_client import acquire_http_client
 from app.schemas.air_quality import NormalizedAirObservation
 from app.schemas.map import MapSummary, PollutantMapResponse, StationMapPoint
+from app.services.air_quality.cache_utils import run_coalesced, set_bounded_lru
 from app.services.air_quality.city_catalog import city_catalog
 from app.services.air_quality.freshness import (
     evaluate_observation_freshness,
@@ -193,171 +194,133 @@ class MapService:
                 return copy.deepcopy(snapshot)
             del self._city_cache[city_meta.id]
 
-        in_flight = self._in_flight.get(city_meta.id)
-        if in_flight is None or in_flight.done():
-            in_flight = asyncio.create_task(self._fetch_raw_city_snapshot(city_meta))
-            self._in_flight[city_meta.id] = in_flight
+        async def _fetch_and_store() -> Dict[str, Any]:
+            fetched = await self._fetch_raw_city_snapshot(city_meta)
+            set_bounded_lru(
+                self._city_cache,
+                city_meta.id,
+                (datetime.now(timezone.utc), copy.deepcopy(fetched)),
+                self.max_cached_cities,
+            )
+            return fetched
 
-        try:
-            snapshot = await in_flight
-        finally:
-            if self._in_flight.get(city_meta.id) is in_flight:
-                self._in_flight.pop(city_meta.id, None)
-
-        self._city_cache[city_meta.id] = (datetime.now(timezone.utc), copy.deepcopy(snapshot))
-        self._city_cache.move_to_end(city_meta.id)
-        while len(self._city_cache) > self.max_cached_cities:
-            self._city_cache.popitem(last=False)
-
+        snapshot = await run_coalesced(self._in_flight, city_meta.id, _fetch_and_store)
         return copy.deepcopy(snapshot)
 
-    async def get_city_pollutant_map(
-        self,
-        city_identifier: str,
-        pollutant: str = "pm25",
-    ) -> PollutantMapResponse:
-        pollutant_key = pollutant.lower().strip()
-        if pollutant_key not in POLLUTANT_META:
-            supported = ", ".join(POLLUTANT_META.keys())
-            raise ValueError(f"Invalid pollutant parameter '{pollutant}'. Supported parameters: {supported}")
+    def _evaluate_ground_station_point(
+        self, raw: Dict[str, Any], pollutant_key: str, now_utc: datetime
+    ) -> StationMapPoint:
+        obs_time, freshness, freshness_reason = evaluate_observation_freshness(
+            raw.get("time_iso"), now_utc=now_utc
+        )
+        iaqi = raw.get("iaqi", {})
+        raw_entry = iaqi.get(pollutant_key)
 
-        meta = POLLUTANT_META[pollutant_key]
-        city_meta = self._find_city(city_identifier)
-        now_utc = datetime.now(timezone.utc)
+        provider_idx: Optional[float] = None
+        provider_idx_cat: Optional[str] = None
+        m_type = "unavailable"
+        unavail_reason: Optional[str] = freshness_reason
 
-        if not city_meta:
-            return PollutantMapResponse(
-                selected_city=city_identifier,
-                city_center_lat=20.5937,
-                city_center_lng=78.9629,
-                selected_pollutant=pollutant_key,
-                pollutant_name=meta["name"],
-                unit=meta["unit"],
-                stations=[],
-                summary=MapSummary(
-                    total_stations=0,
-                    reporting_stations=0,
-                    measurement_mode="unavailable",
-                    data_provenance_note=f"City '{city_identifier}' is not supported for monitoring.",
-                ),
-            )
-
-        snapshot = await self._get_or_fetch_city_snapshot(city_meta)
-        stations_points: List[StationMapPoint] = []
-
-        for raw in snapshot.get("ground_stations", []):
-            obs_time, freshness, freshness_reason = evaluate_observation_freshness(
-                raw.get("time_iso"), now_utc=now_utc
-            )
-            iaqi = raw.get("iaqi", {})
-            raw_entry = iaqi.get(pollutant_key)
-
-            provider_idx: Optional[float] = None
-            provider_idx_cat: Optional[str] = None
-            m_type = "unavailable"
-            unavail_reason: Optional[str] = freshness_reason
-
-            if isinstance(raw_entry, dict) and raw_entry.get("v") is not None:
-                try:
-                    parsed_idx = float(raw_entry["v"])
-                    if parsed_idx >= 0:
-                        if freshness == "expired":
-                            m_type = "unavailable"
-                            unavail_reason = freshness_reason or "Observation expired (>12h old)"
-                        else:
-                            provider_idx = round(parsed_idx, 1)
-                            provider_idx_cat = map_us_epa_aqi_to_display_category(provider_idx)
-                            m_type = "provider_index"
-                            unavail_reason = (
-                                "Raw concentration not provided by WAQI; displaying WAQI US-EPA sub-index"
-                            )
+        if isinstance(raw_entry, dict) and raw_entry.get("v") is not None:
+            try:
+                parsed_idx = float(raw_entry["v"])
+                if parsed_idx >= 0:
+                    if freshness == "expired":
+                        m_type = "unavailable"
+                        unavail_reason = freshness_reason or "Observation expired (>12h old)"
                     else:
-                        unavail_reason = f"Negative provider value rejected for {pollutant_key.upper()}"
-                except (TypeError, ValueError):
-                    unavail_reason = f"Non-numeric provider value for {pollutant_key.upper()}"
-            else:
-                unavail_reason = unavail_reason or f"Pollutant {pollutant_key.upper()} not reported by this WAQI station"
-
-            conf = (
-                "high"
-                if (freshness == "live" and m_type == "provider_index")
-                else ("moderate" if freshness == "stale" and m_type == "provider_index" else "low")
-            )
-
-            stations_points.append(
-                StationMapPoint(
-                    station_id=raw["station_id"],
-                    station_name=raw["station_name"],
-                    latitude=raw["latitude"],
-                    longitude=raw["longitude"],
-                    measurement_type=m_type,
-                    concentration=None,
-                    cpcb_sub_index=None,
-                    sub_index_category="Unavailable",
-                    provider_index=provider_idx,
-                    provider_index_name="WAQI US-EPA AQI" if provider_idx is not None else None,
-                    provider_index_category=provider_idx_cat,
-                    unavailable_reason=unavail_reason,
-                    observed_at=obs_time,
-                    data_provider=raw["data_provider"],
-                    source_type=raw["source_type"],
-                    freshness_status=freshness,
-                    quality_confidence=conf,
-                )
-            )
-
-        model_obs: Optional[NormalizedAirObservation] = snapshot.get("model_observation")
-        has_eligible_ground = any(s.measurement_type != "unavailable" for s in stations_points)
-        if not has_eligible_ground and model_obs is not None:
-            conc_val = None
-            sub_idx = None
-            category = "Unavailable"
-            m_type = "unavailable"
-            model_freshness = (
-                model_obs.data_status if model_obs.data_status in ("live", "stale") else "unavailable"
-            )
-            model_conf = (
-                "moderate"
-                if model_freshness == "live"
-                else ("low" if model_freshness == "stale" else "unverified")
-            )
-            unavail_reason = (
-                getattr(model_obs, "freshness_note", None)
-                or f"Model estimate unavailable for {pollutant_key.upper()}"
-            )
-            if model_freshness in ("live", "stale"):
-                pol_attr = getattr(model_obs, pollutant_key, None)
-                if pol_attr and pol_attr.value is not None:
-                    conc_val = float(pol_attr.value)
-                    sub_idx = calculate_sub_index(pollutant_key, conc_val)
-                    category = get_aqi_category(sub_idx)
-                    m_type = "model_estimate"
-                    unavail_reason = None
+                        provider_idx = round(parsed_idx, 1)
+                        provider_idx_cat = map_us_epa_aqi_to_display_category(provider_idx)
+                        m_type = "provider_index"
+                        unavail_reason = (
+                            "Raw concentration not provided by WAQI; displaying WAQI US-EPA sub-index"
+                        )
                 else:
-                    unavail_reason = f"Model estimate unavailable for {pollutant_key.upper()}"
+                    unavail_reason = f"Negative provider value rejected for {pollutant_key.upper()}"
+            except (TypeError, ValueError):
+                unavail_reason = f"Non-numeric provider value for {pollutant_key.upper()}"
+        else:
+            unavail_reason = unavail_reason or f"Pollutant {pollutant_key.upper()} not reported by this WAQI station"
 
-            stations_points.append(
-                StationMapPoint(
-                    station_id=f"model_{city_meta.id}_center",
-                    station_name=f"{city_meta.name} Regional Grid (Open-Meteo CAMS)",
-                    latitude=city_meta.latitude,
-                    longitude=city_meta.longitude,
-                    measurement_type=m_type,
-                    concentration=conc_val,
-                    cpcb_sub_index=sub_idx,
-                    sub_index_category=category,
-                    provider_index=None,
-                    provider_index_name=None,
-                    provider_index_category=None,
-                    unavailable_reason=unavail_reason,
-                    observed_at=model_obs.observed_at,
-                    data_provider="Open-Meteo CAMS (Atmospheric Model)",
-                    source_type="atmospheric_model" if model_freshness in ("live", "stale") else "unavailable",
-                    freshness_status=model_freshness,
-                    quality_confidence=model_conf,
-                )
-            )
+        conf = (
+            "high"
+            if (freshness == "live" and m_type == "provider_index")
+            else ("moderate" if freshness == "stale" and m_type == "provider_index" else "low")
+        )
 
+        return StationMapPoint(
+            station_id=raw["station_id"],
+            station_name=raw["station_name"],
+            latitude=raw["latitude"],
+            longitude=raw["longitude"],
+            measurement_type=m_type,
+            concentration=None,
+            cpcb_sub_index=None,
+            sub_index_category="Unavailable",
+            provider_index=provider_idx,
+            provider_index_name="WAQI US-EPA AQI" if provider_idx is not None else None,
+            provider_index_category=provider_idx_cat,
+            unavailable_reason=unavail_reason,
+            observed_at=obs_time,
+            data_provider=raw["data_provider"],
+            source_type=raw["source_type"],
+            freshness_status=freshness,
+            quality_confidence=conf,
+        )
+
+    def _build_model_fallback_point(
+        self, city_meta, model_obs: NormalizedAirObservation, pollutant_key: str
+    ) -> StationMapPoint:
+        conc_val = None
+        sub_idx = None
+        category = "Unavailable"
+        m_type = "unavailable"
+        model_freshness = (
+            model_obs.data_status if model_obs.data_status in ("live", "stale") else "unavailable"
+        )
+        model_conf = (
+            "moderate"
+            if model_freshness == "live"
+            else ("low" if model_freshness == "stale" else "unverified")
+        )
+        unavail_reason = (
+            getattr(model_obs, "freshness_note", None)
+            or f"Model estimate unavailable for {pollutant_key.upper()}"
+        )
+        if model_freshness in ("live", "stale"):
+            pol_attr = getattr(model_obs, pollutant_key, None)
+            if pol_attr and pol_attr.value is not None:
+                conc_val = float(pol_attr.value)
+                sub_idx = calculate_sub_index(pollutant_key, conc_val)
+                category = get_aqi_category(sub_idx)
+                m_type = "model_estimate"
+                unavail_reason = None
+            else:
+                unavail_reason = f"Model estimate unavailable for {pollutant_key.upper()}"
+
+        return StationMapPoint(
+            station_id=f"model_{city_meta.id}_center",
+            station_name=f"{city_meta.name} Regional Grid (Open-Meteo CAMS)",
+            latitude=city_meta.latitude,
+            longitude=city_meta.longitude,
+            measurement_type=m_type,
+            concentration=conc_val,
+            cpcb_sub_index=sub_idx,
+            sub_index_category=category,
+            provider_index=None,
+            provider_index_name=None,
+            provider_index_category=None,
+            unavailable_reason=unavail_reason,
+            observed_at=model_obs.observed_at,
+            data_provider="Open-Meteo CAMS (Atmospheric Model)",
+            source_type="atmospheric_model" if model_freshness in ("live", "stale") else "unavailable",
+            freshness_status=model_freshness,
+            quality_confidence=model_conf,
+        )
+
+    def _summarize_map_points(
+        self, city_meta, meta: Dict[str, Any], stations_points: List[StationMapPoint]
+    ) -> MapSummary:
         conc_pts = [
             s for s in stations_points
             if s.concentration is not None and s.measurement_type in ("raw_concentration", "cpcb_sub_index")
@@ -417,7 +380,7 @@ class MapService:
                 "Missing or expired (>12h) readings remain strictly marked unavailable."
             )
 
-        summary = MapSummary(
+        return MapSummary(
             total_stations=len(stations_points),
             valid_response_stations=valid_resp_count,
             reporting_stations=reporting_count,
@@ -435,6 +398,52 @@ class MapService:
             avg_provider_index=round(sum(idx_values) / len(idx_values), 1) if idx_values else None,
             data_provenance_note=provenance_note,
         )
+
+    async def get_city_pollutant_map(
+        self,
+        city_identifier: str,
+        pollutant: str = "pm25",
+    ) -> PollutantMapResponse:
+        pollutant_key = pollutant.lower().strip()
+        if pollutant_key not in POLLUTANT_META:
+            supported = ", ".join(POLLUTANT_META.keys())
+            raise ValueError(f"Invalid pollutant parameter '{pollutant}'. Supported parameters: {supported}")
+
+        meta = POLLUTANT_META[pollutant_key]
+        city_meta = self._find_city(city_identifier)
+        now_utc = datetime.now(timezone.utc)
+
+        if not city_meta:
+            return PollutantMapResponse(
+                selected_city=city_identifier,
+                city_center_lat=20.5937,
+                city_center_lng=78.9629,
+                selected_pollutant=pollutant_key,
+                pollutant_name=meta["name"],
+                unit=meta["unit"],
+                stations=[],
+                summary=MapSummary(
+                    total_stations=0,
+                    reporting_stations=0,
+                    measurement_mode="unavailable",
+                    data_provenance_note=f"City '{city_identifier}' is not supported for monitoring.",
+                ),
+            )
+
+        snapshot = await self._get_or_fetch_city_snapshot(city_meta)
+        stations_points = [
+            self._evaluate_ground_station_point(raw, pollutant_key, now_utc)
+            for raw in snapshot.get("ground_stations", [])
+        ]
+
+        model_obs: Optional[NormalizedAirObservation] = snapshot.get("model_observation")
+        has_eligible_ground = any(s.measurement_type != "unavailable" for s in stations_points)
+        if not has_eligible_ground and model_obs is not None:
+            stations_points.append(
+                self._build_model_fallback_point(city_meta, model_obs, pollutant_key)
+            )
+
+        summary = self._summarize_map_points(city_meta, meta, stations_points)
 
         return PollutantMapResponse(
             selected_city=city_meta.name,

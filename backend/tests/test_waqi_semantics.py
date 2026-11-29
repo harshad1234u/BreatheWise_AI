@@ -1,7 +1,29 @@
+from contextlib import ExitStack
+from datetime import datetime, timezone
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
+from app.services.air_quality.freshness import evaluate_observation_freshness as _real_evaluate_freshness
 from app.services.air_quality.waqi_provider import WAQIProvider
 from app.services.air_quality.map_service import MapService
+
+FIXED_NOW_UTC = datetime(2026, 11, 26, 13, 0, 0, tzinfo=timezone.utc)
+FIXED_OBS_ISO = "2026-11-26T18:00:00+05:30"  # 12:30 UTC (30m before FIXED_NOW_UTC)
+
+
+def _freeze_freshness_clock():
+    """Patches freshness evaluation in WAQIProvider and MapService to inject FIXED_NOW_UTC."""
+    def _eval_with_fixed_now(time_iso, **kwargs):
+        kwargs["now_utc"] = FIXED_NOW_UTC
+        return _real_evaluate_freshness(time_iso, **kwargs)
+
+    stack = ExitStack()
+    stack.enter_context(
+        patch("app.services.air_quality.waqi_provider.evaluate_observation_freshness", side_effect=_eval_with_fixed_now)
+    )
+    stack.enter_context(
+        patch("app.services.air_quality.map_service.evaluate_observation_freshness", side_effect=_eval_with_fixed_now)
+    )
+    return stack
 
 
 SAMPLE_WAQI_RESPONSE = {
@@ -22,7 +44,7 @@ SAMPLE_WAQI_RESPONSE = {
             "o3": {"v": 13.8},
             "t": {"v": 27.1},
         },
-        "time": {"iso": "2026-11-26T18:00:00+05:30"},
+        "time": {"iso": FIXED_OBS_ISO},
         "attributions": [
             {"name": "Delhi Pollution Control Commitee (Government of NCT of Delhi)"},
             {"name": "CPCB"},
@@ -45,7 +67,8 @@ async def test_waqi_provider_does_not_label_iaqi_as_micrograms_or_run_cpcb_break
     mock_resp.status_code = 200
     mock_resp.json.return_value = SAMPLE_WAQI_RESPONSE
 
-    with patch("app.services.air_quality.waqi_provider.httpx.AsyncClient") as mock_client_cls:
+    with patch("app.services.air_quality.waqi_provider.httpx.AsyncClient") as mock_client_cls, \
+         _freeze_freshness_clock():
         mock_client = AsyncMock()
         mock_client.get.return_value = mock_resp
         mock_client_cls.return_value.__aenter__.return_value = mock_client
@@ -82,14 +105,15 @@ async def test_waqi_provider_handles_non_numeric_aqi_gracefully():
             "aqi": "-",
             "city": {"name": "Offline Sensor Station"},
             "iaqi": {},
-            "time": {"iso": "2026-11-26T18:00:00+05:30"},
+            "time": {"iso": FIXED_OBS_ISO},
         },
     }
     mock_resp = MagicMock()
     mock_resp.status_code = 200
     mock_resp.json.return_value = payload
 
-    with patch("app.services.air_quality.waqi_provider.httpx.AsyncClient") as mock_client_cls:
+    with patch("app.services.air_quality.waqi_provider.httpx.AsyncClient") as mock_client_cls, \
+         _freeze_freshness_clock():
         mock_client = AsyncMock()
         mock_client.get.return_value = mock_resp
         mock_client_cls.return_value.__aenter__.return_value = mock_client
@@ -123,7 +147,8 @@ async def test_map_service_does_not_pass_waqi_iaqi_to_cpcb_breakpoints():
     feed_resp.json.return_value = SAMPLE_WAQI_RESPONSE
 
     with patch("app.services.air_quality.map_service.httpx.AsyncClient") as mock_client_cls, \
-         patch("app.services.air_quality.map_service.calculate_sub_index") as mock_calc:
+         patch("app.services.air_quality.map_service.calculate_sub_index") as mock_calc, \
+         _freeze_freshness_clock():
         mock_client = AsyncMock()
         mock_client.get.side_effect = [bounds_resp, feed_resp]
         mock_client_cls.return_value.__aenter__.return_value = mock_client
@@ -176,14 +201,15 @@ async def test_waqi_us_epa_aqi_severity_distinction_and_safety(
             "aqi": aqi_val,
             "city": {"name": "Guwahati Railway Colony"},
             "iaqi": {"pm25": {"v": aqi_val}},
-            "time": {"iso": "2026-11-26T18:00:00+05:30"},
+            "time": {"iso": FIXED_OBS_ISO},
         },
     }
     mock_resp = MagicMock()
     mock_resp.status_code = 200
     mock_resp.json.return_value = payload
 
-    with patch("app.services.air_quality.waqi_provider.httpx.AsyncClient") as mock_client_cls:
+    with patch("app.services.air_quality.waqi_provider.httpx.AsyncClient") as mock_client_cls, \
+         _freeze_freshness_clock():
         mock_client = AsyncMock()
         mock_client.get.return_value = mock_resp
         mock_client_cls.return_value.__aenter__.return_value = mock_client

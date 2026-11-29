@@ -81,3 +81,18 @@ def test_safety_engine_dominant_pollutant_identification():
     guidance = safety_engine.evaluate(obs)
     assert guidance.dominant_pollutant == "O3"
     assert any("ozone" in c.lower() for c in guidance.exposure_concerns)
+
+
+def test_safety_engine_unavailable_band():
+    obs = make_test_observation("Unavailable", pm25_val=0.0, o3_val=0.0)
+    obs.index_value = None
+    obs.index_type = "unavailable"
+    obs.source_type = "unavailable"
+    obs.data_status = "unavailable"
+    obs.confidence_score = "unverified"
+    guidance = safety_engine.evaluate(obs)
+    assert guidance.band == "Unavailable"
+    assert guidance.constraints.calculated_band == "Unavailable"
+    assert guidance.constraints.outdoor_exertion_level == "unrestricted"
+    assert guidance.constraints.indoor_mitigation_required is False
+    assert "unavailable" in guidance.general_population_guidance.lower()

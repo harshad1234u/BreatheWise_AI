@@ -3,8 +3,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type * as LeafletTypes from 'leaflet';
 import {
-  MapPin,
-  Layers,
   Info,
   AlertTriangle,
   RefreshCw,
@@ -13,188 +11,25 @@ import {
 } from 'lucide-react';
 import { fetchPollutantMap, isAbortError } from '@/lib/api';
 import { PollutantMapResponse, StationMapPoint } from '@/types/map';
+import {
+  POLLUTANTS,
+  buildStationPopupElement,
+  formatMeasurementLabel,
+  getCategoryColor,
+  getStationDisplayCategory,
+} from '@/components/map/mapHelpers';
+import { MapLegend } from '@/components/map/MapLegend';
+import { StationDetailsCard } from '@/components/map/StationDetailsCard';
 
 import 'leaflet/dist/leaflet.css';
+
+export { buildStationPopupElement };
 
 interface PollutantMapProps {
   cityId: string;
   cityName: string;
   selectedPollutant?: string;
   onSelectPollutant?: (pollutant: string) => void;
-}
-
-const POLLUTANTS = [
-  { id: 'pm25', label: 'PM2.5', unit: 'µg/m³', fullName: 'Fine Particulates' },
-  { id: 'pm10', label: 'PM10', unit: 'µg/m³', fullName: 'Coarse Particulates' },
-  { id: 'no2', label: 'NO₂', unit: 'µg/m³', fullName: 'Nitrogen Dioxide' },
-  { id: 'o3', label: 'O₃', unit: 'µg/m³', fullName: 'Ground Ozone' },
-  { id: 'so2', label: 'SO₂', unit: 'µg/m³', fullName: 'Sulfur Dioxide' },
-  { id: 'co', label: 'CO', unit: 'mg/m³', fullName: 'Carbon Monoxide' },
-  { id: 'nh3', label: 'NH₃', unit: 'µg/m³', fullName: 'Ammonia' },
-  { id: 'pb', label: 'Pb', unit: 'µg/m³', fullName: 'Lead' },
-];
-
-function getStationDisplayCategory(station: StationMapPoint): string {
-  if (station.measurement_type === 'provider_index') {
-    return station.provider_index_category || 'Unavailable';
-  }
-  return station.sub_index_category;
-}
-
-function getCategoryColor(category: string): string {
-  switch (category) {
-    case 'Good':
-      return '#10B981';
-    case 'Satisfactory':
-      return '#84CC16';
-    case 'Moderate':
-      return '#F59E0B';
-    case 'Unhealthy for Sensitive Groups':
-    case 'Poor':
-      return '#F97316';
-    case 'Unhealthy':
-    case 'Very Poor':
-      return '#EF4444';
-    case 'Very Unhealthy':
-      return '#DC2626';
-    case 'Hazardous':
-    case 'Severe':
-      return '#991B1B';
-    default:
-      return '#6B7280';
-  }
-}
-
-function getCategoryBadgeClass(category: string): string {
-  switch (category) {
-    case 'Good':
-      return 'bg-emerald-950/80 text-emerald-300 border-emerald-700/60';
-    case 'Satisfactory':
-      return 'bg-lime-950/80 text-lime-300 border-lime-700/60';
-    case 'Moderate':
-      return 'bg-amber-950/80 text-amber-300 border-amber-700/60';
-    case 'Unhealthy for Sensitive Groups':
-    case 'Poor':
-      return 'bg-orange-950/80 text-orange-300 border-orange-700/60';
-    case 'Unhealthy':
-    case 'Very Poor':
-    case 'Very Unhealthy':
-      return 'bg-red-950/80 text-red-300 border-red-700/60';
-    case 'Hazardous':
-    case 'Severe':
-      return 'bg-rose-950/90 text-rose-200 border-rose-800';
-    default:
-      return 'bg-gray-800 text-gray-400 border-gray-700';
-  }
-}
-
-function formatMeasurementLabel(station: StationMapPoint, unit: string): string {
-  if (station.measurement_type === 'provider_index' && station.provider_index !== null) {
-    return `WAQI Index: ${station.provider_index}`;
-  }
-  if (
-    (station.measurement_type === 'raw_concentration' || station.measurement_type === 'model_estimate') &&
-    station.concentration !== null
-  ) {
-    return `${station.concentration} ${unit}`;
-  }
-  return 'Unavailable';
-}
-
-function getMeasurementTypeDescriptor(station: StationMapPoint): string {
-  switch (station.measurement_type) {
-    case 'provider_index':
-      return 'Provider index — not raw concentration';
-    case 'raw_concentration':
-      return 'Raw station concentration';
-    case 'cpcb_sub_index':
-      return 'CPCB concentration sub-index';
-    case 'model_estimate':
-      return 'Atmospheric model estimate';
-    default:
-      return 'Unavailable';
-  }
-}
-
-function appendPopupRow(parent: HTMLElement, label: string, value: string, mutedValue: boolean = false): void {
-  const row = document.createElement('div');
-  row.style.marginBottom = '2px';
-
-  const strong = document.createElement('strong');
-  strong.textContent = `${label}: `;
-  row.appendChild(strong);
-
-  const valSpan = document.createElement('span');
-  if (mutedValue) {
-    valSpan.style.color = '#9CA3AF';
-  }
-  valSpan.textContent = value;
-  row.appendChild(valSpan);
-
-  parent.appendChild(row);
-}
-
-/**
- * Constructs Leaflet station popup content strictly via safe DOM element & textContent
- * APIs so untrusted upstream station names, providers, or units can never inject HTML/XSS.
- */
-export function buildStationPopupElement(station: StationMapPoint, unit: string): HTMLElement {
-  const container = document.createElement('div');
-  container.style.fontFamily = 'inherit';
-  container.style.fontSize = '12px';
-  container.style.color = '#F3F4F6';
-  container.style.background = '#111827';
-  container.style.padding = '6px';
-  container.style.borderRadius = '6px';
-  container.style.minWidth = '210px';
-
-  const title = document.createElement('div');
-  title.style.fontWeight = '700';
-  title.style.marginBottom = '4px';
-  title.style.color = '#60A5FA';
-  title.textContent = station.station_name;
-  container.appendChild(title);
-
-  if (station.measurement_type === 'provider_index' && station.provider_index !== null) {
-    appendPopupRow(container, 'WAQI Provider Index', String(station.provider_index));
-    appendPopupRow(container, 'Raw Concentration', 'Not provided by source', true);
-  } else if (station.concentration !== null) {
-    appendPopupRow(container, 'Concentration', `${station.concentration} ${unit}`);
-  } else {
-    appendPopupRow(container, 'Measurement', 'Unavailable', true);
-  }
-
-  appendPopupRow(container, 'Type', getMeasurementTypeDescriptor(station));
-  appendPopupRow(
-    container,
-    'CPCB Sub-Index',
-    station.cpcb_sub_index !== null ? String(Math.round(station.cpcb_sub_index)) : 'Unavailable'
-  );
-  appendPopupRow(container, 'Provider', station.data_provider);
-
-  if (station.unavailable_reason) {
-    appendPopupRow(container, 'Note', station.unavailable_reason, true);
-  }
-
-  const obsDisplay = station.observed_at
-    ? new Date(station.observed_at).toLocaleString([], {
-        month: 'short',
-        day: 'numeric',
-        hour: '2-digit',
-        minute: '2-digit',
-      })
-    : 'Missing timestamp';
-
-  const obsRow = document.createElement('div');
-  obsRow.style.fontSize = '11px';
-  obsRow.style.color = '#9CA3AF';
-  const obsStrong = document.createElement('strong');
-  obsStrong.textContent = 'Observed: ';
-  obsRow.appendChild(obsStrong);
-  obsRow.appendChild(document.createTextNode(`${obsDisplay} (${station.freshness_status})`));
-  container.appendChild(obsRow);
-
-  return container;
 }
 
 export const PollutantMap: React.FC<PollutantMapProps> = ({
@@ -580,74 +415,11 @@ export const PollutantMap: React.FC<PollutantMapProps> = ({
           </div>
         )}
 
-        {/* In-Map Dynamic Legend */}
-        <div className="absolute bottom-3 right-3 z-10 bg-gray-900/90 backdrop-blur-md p-2.5 rounded-lg border border-gray-800 text-[11px] shadow-lg max-w-[245px]">
-          <div className="font-semibold text-gray-300 mb-1.5 flex items-center gap-1.5">
-            <Layers className="w-3.5 h-3.5 text-blue-400" />
-            {isProviderIndexMode
-              ? 'WAQI Provider Index'
-              : isModelMode
-              ? 'Atmospheric Model Estimate'
-              : summary?.measurement_mode === 'raw_concentration'
-              ? 'Pollutant Concentration'
-              : 'CPCB Sub-Index Scale'}
-          </div>
-          {isProviderIndexMode ? (
-            <div className="grid grid-cols-2 gap-x-2 gap-y-1 text-[10px]">
-              <div className="flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 shrink-0" />
-                <span className="text-gray-300">Good (0–50)</span>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 rounded-full bg-amber-500 shrink-0" />
-                <span className="text-gray-300">Moderate (51–100)</span>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 rounded-full bg-orange-500 shrink-0" />
-                <span className="text-gray-300">USG (101–150)</span>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 rounded-full bg-red-500 shrink-0" />
-                <span className="text-gray-300">Unhealthy (151–200)</span>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 rounded-full bg-red-600 shrink-0" />
-                <span className="text-gray-300">Very Unhealthy (201+)</span>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 rounded-full bg-gray-500 shrink-0" />
-                <span className="text-gray-300">Unavailable</span>
-              </div>
-            </div>
-          ) : (
-            <div className="grid grid-cols-2 gap-x-2 gap-y-1 text-[10px]">
-              <div className="flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 shrink-0" />
-                <span className="text-gray-300">Good (0–50)</span>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 rounded-full bg-lime-500 shrink-0" />
-                <span className="text-gray-300">Satisfactory (51–100)</span>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 rounded-full bg-amber-500 shrink-0" />
-                <span className="text-gray-300">Moderate (101–200)</span>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 rounded-full bg-orange-500 shrink-0" />
-                <span className="text-gray-300">Poor (201–300)</span>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 rounded-full bg-red-500 shrink-0" />
-                <span className="text-gray-300">Very Poor (301–400)</span>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 rounded-full bg-gray-500 shrink-0" />
-                <span className="text-gray-300">Unavailable</span>
-              </div>
-            </div>
-          )}
-        </div>
+        <MapLegend
+          isProviderIndexMode={isProviderIndexMode}
+          isModelMode={isModelMode}
+          measurementMode={summary?.measurement_mode}
+        />
       </div>
 
       {/* Keyboard-Accessible Station Picker */}
@@ -677,92 +449,12 @@ export const PollutantMap: React.FC<PollutantMapProps> = ({
         </div>
       )}
 
-      {/* Selected Station Detailed Inspector Card */}
       {selectedStation && (
-        <div className="bg-gray-950 p-4 rounded-xl border border-gray-800 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div className="space-y-1.5">
-            <div className="flex flex-wrap items-center gap-2">
-              <MapPin className="w-4 h-4 text-blue-400 shrink-0" />
-              <h3 className="text-sm font-bold text-white">{selectedStation.station_name}</h3>
-              <span
-                className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border ${getCategoryBadgeClass(
-                  getStationDisplayCategory(selectedStation)
-                )}`}
-              >
-                {getStationDisplayCategory(selectedStation)}
-              </span>
-            </div>
-            <div className="text-xs text-gray-400 flex flex-wrap items-center gap-x-3 gap-y-1">
-              <span>
-                Coordinates: {selectedStation.latitude.toFixed(4)}, {selectedStation.longitude.toFixed(4)}
-              </span>
-              <span>•</span>
-              <span>Provider: {selectedStation.data_provider}</span>
-              <span>•</span>
-              <span>Type: {getMeasurementTypeDescriptor(selectedStation)}</span>
-              <span>•</span>
-              <span
-                className={
-                  selectedStation.freshness_status === 'live'
-                    ? 'text-emerald-400 font-semibold'
-                    : selectedStation.freshness_status === 'stale'
-                    ? 'text-amber-400 font-semibold'
-                    : 'text-rose-400 font-semibold'
-                }
-              >
-                Freshness: {selectedStation.freshness_status.toUpperCase()}
-                {selectedStation.observed_at
-                  ? ` (${new Date(selectedStation.observed_at).toLocaleTimeString([], {
-                      hour: '2-digit',
-                      minute: '2-digit',
-                    })})`
-                  : ' (Missing timestamp)'}
-              </span>
-            </div>
-            {selectedStation.unavailable_reason && (
-              <p className="text-[11px] text-gray-400 italic">{selectedStation.unavailable_reason}</p>
-            )}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-4 border-t lg:border-t-0 lg:border-l border-gray-800 pt-3 lg:pt-0 lg:pl-5 shrink-0">
-            <div className="text-right">
-              <div className="text-[10px] uppercase font-semibold text-gray-400">
-                {selectedStation.measurement_type === 'provider_index'
-                  ? `WAQI INDEX — ${selectedPollutant.toUpperCase()}`
-                  : `${selectedPollutant.toUpperCase()} CONCENTRATION`}
-              </div>
-              <div className="text-lg font-bold text-white">
-                {selectedStation.measurement_type === 'provider_index' && selectedStation.provider_index !== null ? (
-                  <>
-                    {selectedStation.provider_index}{' '}
-                    <span className="text-xs font-normal text-indigo-300">US-EPA AQI</span>
-                  </>
-                ) : selectedStation.concentration !== null ? (
-                  <>
-                    {selectedStation.concentration}{' '}
-                    <span className="text-xs font-normal text-gray-400">{mapData?.unit}</span>
-                  </>
-                ) : (
-                  <span className="text-sm font-medium text-gray-400">No measurement available</span>
-                )}
-              </div>
-              {selectedStation.measurement_type === 'provider_index' && (
-                <div className="text-[10px] text-gray-400">Raw concentration — Not provided</div>
-              )}
-            </div>
-
-            <div className="text-right border-l border-gray-800 pl-4">
-              <div className="text-[10px] uppercase font-semibold text-gray-400">CPCB Sub-Index</div>
-              <div className="text-lg font-bold text-blue-400">
-                {selectedStation.cpcb_sub_index !== null ? (
-                  Math.round(selectedStation.cpcb_sub_index)
-                ) : (
-                  <span className="text-xs font-medium text-gray-400">Unavailable</span>
-                )}
-              </div>
-            </div>
-          </div>
-        </div>
+        <StationDetailsCard
+          station={selectedStation}
+          selectedPollutant={selectedPollutant}
+          unit={mapData?.unit}
+        />
       )}
 
       {/* Provenance and Disclaimer Note */}
