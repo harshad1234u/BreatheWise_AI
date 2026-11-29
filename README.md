@@ -4,7 +4,7 @@
 
 - **Live Web App (Vercel):** https://breathewiseai-frontend.vercel.app
 - **Live Backend API (Render):** https://breathewise-ai-peea.onrender.com
-- **Demo Video:** *[Demo Video Link — Unlisted YouTube / Google Drive link to be added prior to final submission]* (see [Demo Script](docs/DEMO_SCRIPT_AND_SUBMISSION.md))
+- **Project Demo Video:** [Watch Demo Video (Google Drive)](https://drive.google.com/file/d/1ybwEbvDmgYZbUOcbuFirT-M1atL8TUrA/view?usp=sharing) (see [Demo Script](docs/DEMO_SCRIPT_AND_SUBMISSION.md))
 
 ---
 
@@ -34,9 +34,9 @@
    - **Tier 2 (Atmospheric Model):** Open-Meteo CAMS fallback (strictly labeled `atmospheric_model_estimate`).
    - **Tier 3 (Unavailable State):** Explicit unavailable UI when live/stale telemetry cannot be verified (never fabricates measurements).
    - **Five Measurement Types:** Explicitly distinguishes **Raw Concentration (`µg/m³`/`mg/m³`)**, **WAQI Provider Index (`US-EPA AQI`)**, **CPCB Sub-Index**, **Model Estimate (CAMS)**, and **Unavailable**—plus PRD v1.2 timezone-aware **Live (≤3h) / Stale (3–12h) / Expired (>12h triggering model fallback)** freshness tracking.
-3. **Interactive Pollutant Map:** Leaflet + OpenStreetMap visualization displaying monitoring station coordinates, measurement-aware summary cards, station-level provider indices or model concentrations, freshness labels, unavailable explanations, and DOM-safe popup rendering (`textContent`).
+3. **Interactive Pollutant Map:** Modular Leaflet + OpenStreetMap visualization (`PollutantMap`, `MapLegend`, `StationDetailsCard`, `mapHelpers`) displaying monitoring station coordinates, measurement-aware summary cards, station-level provider indices or model concentrations, freshness labels, unavailable explanations, and DOM-safe popup rendering (`textContent`).
 4. **Best Air Window Engine:** Evaluates upcoming 24–48h Open-Meteo CAMS hourly forecasts via $E(t) = \max(I_p(t))$ and renders an accessible Recharts exposure curve (`role="img"`, textual summary, tabular hourly data breakdown, and `prefers-reduced-motion` compliance) labeled strictly as `"Lowest Forecast Pollution Period"`, `"Comparatively Better Window"`, or `"Higher Pollution Period"`.
-5. **Personalized Daily Planner (Location-Decoupled Dual-AI + Fallback):** Selecting any city aborts stale in-flight requests cleanly and updates telemetry and forecast context while preserving the user's chosen household persona, commute mode, and map pollutant. Synthesizes Morning, Afternoon, and Evening routines via **Groq Llama 3** -> **Google Gemini** -> **Pure-Python Deterministic Generator**.
+5. **Personalized Daily Planner (Location-Decoupled Dual-AI + Fallback):** Selecting any city aborts stale in-flight requests cleanly and updates telemetry and forecast context while preserving the user's chosen household persona, commute mode, and map pollutant. Synthesizes Morning, Afternoon, and Evening routines via **Groq AI (primary)** -> **Google Gemini (backup)** -> **Pure-Python Deterministic Generator**.
 6. **Semantic & WCAG 2.2 AA Accessibility:** Consistent single page-level `<h1>` hierarchy across loading, error, unavailable, and live states; `>=4.5:1` / `>=3:1` verified text and hero contrast; non-color category labels; keyboard-accessible station/activity selectors; and `prefers-reduced-motion: reduce` support.
 
 ---
@@ -75,7 +75,7 @@ flowchart TD
     subgraph Intelligence & Safety
         API --> SE[Deterministic Safety Engine]
         SE --> AI[AI Manager]
-        AI -->|Primary| GROQ[Groq Llama 3]
+        AI -->|Primary| GROQ[Groq AI]
         AI -->|Backup| GEM[Google Gemini]
         AI -->|Offline| DET[Deterministic Fallback]
         GROQ --> VAL[Post-AI Validator & Guardrails]
@@ -180,6 +180,10 @@ npx tsc --noEmit
 npm run lint
 npm run build
 ```
+
+**Latest Verified Offline Suite (`1c7cb82`):**
+- **Backend (`pytest`):** `111 passed, 1 skipped` (`tests/test_live_integration.py` opt-in via `RUN_LIVE_INTEGRATION_TESTS=1`); **`94%` statement coverage** overall, **`100%`** on `groq_provider.py` and `gemini_provider.py`.
+- **Frontend (`vitest` + build):** `33 passed` across 5 test files; TypeScript (`tsc --noEmit`), ESLint (`npm run lint`), and Next.js production build (`npm run build`) all pass with `0` errors.
 
 ---
 
